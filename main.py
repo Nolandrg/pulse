@@ -1,9 +1,12 @@
+import asyncio
 import json
 import os
 import logging
 import base64
 import binascii
 import secrets
+import stat
+import tempfile
 import re
 from datetime import datetime
 from contextlib import asynccontextmanager
@@ -36,6 +39,7 @@ PULSE_AUTH_USER = os.environ.get("PULSE_AUTH_USER") or "pulse"
 PULSE_AUTH_PASSWORD = os.environ.get("PULSE_AUTH_PASSWORD")
 
 scheduler = AsyncIOScheduler()
+state_lock = asyncio.Lock()
 
 
 # ---------- Modelos ----------
@@ -185,9 +189,43 @@ def cargar_datos() -> dict:
 
 
 def guardar_datos(datos: dict):
-    os.makedirs(os.path.dirname(JSON_PATH), exist_ok=True)
-    with open(JSON_PATH, "w") as f:
-        json.dump(datos, f, indent=2)
+    """Guarda el JSON mediante sustitución atómica para evitar archivos parciales."""
+    directorio = os.path.dirname(os.path.abspath(JSON_PATH))
+    os.makedirs(directorio, exist_ok=True)
+
+    try:
+        permisos = stat.S_IMODE(os.stat(JSON_PATH).st_mode)
+    except FileNotFoundError:
+        permisos = 0o600
+
+    fd, temporal = tempfile.mkstemp(
+        prefix=".servicios.",
+        suffix=".tmp",
+        dir=directorio,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as archivo:
+            os.fchmod(archivo.fileno(), permisos)
+            json.dump(datos, archivo, indent=2)
+            archivo.flush()
+            os.fsync(archivo.fileno())
+
+        os.replace(temporal, JSON_PATH)
+
+        try:
+            fd_directorio = os.open(
+                directorio,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+            )
+            try:
+                os.fsync(fd_directorio)
+            finally:
+                os.close(fd_directorio)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(temporal):
+            os.unlink(temporal)
 
 
 def token_github(datos: dict) -> str | None:
@@ -359,25 +397,31 @@ async def _mapa_contenedores_actuales() -> dict:
 
 
 async def check_updates_task():
-    datos = cargar_datos()
-    if not dentro_de_horario(datos["configuracion_global"]):
-        return
-
-    gh_token = token_github(datos)
-    mapa_contenedores = await _mapa_contenedores_actuales()
     avisos = []
 
-    for s in datos.get("servicios", []):
-        try:
-            hubo_cambio = await verificar_servicio(s, gh_token, mapa_contenedores)
-            if hubo_cambio:
-                avisos.append(f"🔔 {s['nombre']}: nueva versión disponible ({s.get('version_remota')})")
-        except Exception as e:
-            logger.error(f"Fallo comprobando {s.get('nombre')}: {e}")
-            s["estado_led"] = "red"
+    # Serializa el ciclo automático con las comprobaciones y modificaciones manuales.
+    async with state_lock:
+        datos = cargar_datos()
+        if not dentro_de_horario(datos["configuracion_global"]):
+            return
 
-    guardar_datos(datos)
+        gh_token = token_github(datos)
+        mapa_contenedores = await _mapa_contenedores_actuales()
 
+        for s in datos.get("servicios", []):
+            try:
+                hubo_cambio = await verificar_servicio(s, gh_token, mapa_contenedores)
+                if hubo_cambio:
+                    avisos.append(
+                        f"🔔 {s['nombre']}: nueva versión disponible ({s.get('version_remota')})"
+                    )
+            except Exception as e:
+                logger.error(f"Fallo comprobando {s.get('nombre')}: {e}")
+                s["estado_led"] = "red"
+
+        guardar_datos(datos)
+
+    # El estado notificado ya está persistido antes de enviar Telegram.
     for aviso in avisos:
         await notificar_telegram(aviso)
 
@@ -390,7 +434,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("PULSE_AUTH_PASSWORD debe estar definido para iniciar Pulse")
     datos_iniciales = cargar_datos()
     intervalo = datos_iniciales["configuracion_global"].get("intervalo_minutos", DEFAULT_INTERVAL)
-    scheduler.add_job(check_updates_task, "interval", minutes=intervalo, id="check_updates")
+    scheduler.add_job(check_updates_task, "interval", minutes=intervalo, id="check_updates", max_instances=1)
     scheduler.start()
     yield
     scheduler.shutdown()
@@ -480,108 +524,118 @@ def leer_panel(request: Request):
 
 @app.post("/api/add-service")
 async def add_service(data: ServiceRequest):
-    datos = cargar_datos()
-    if any(s.get("nombre", "").casefold() == data.nombre.casefold() for s in datos["servicios"]):
-        raise HTTPException(status_code=409, detail="Ya existe un servicio con ese nombre")
+    async with state_lock:
+        datos = cargar_datos()
+        if any(s.get("nombre", "").casefold() == data.nombre.casefold() for s in datos["servicios"]):
+            raise HTTPException(status_code=409, detail="Ya existe un servicio con ese nombre")
 
-    modo, patron = ve.detectar_modo(data.version_instalada, data.identificador)
-    if data.modo:
-        modo = data.modo
-
-    datos["servicios"].append({
-        "nombre": data.nombre,
-        "tipo": data.tipo,
-        "identificador": data.identificador,
-        "version_instalada": data.version_instalada,
-        "version_remota": "...",
-        "modo": modo,
-        "patron_sufijo": patron,
-        "github_repo": data.github_repo or None,
-        "digest_instalado": None,
-        "digest_remoto": None,
-        "estado_led": "red",
-        "notificado": 0,
-        "pausado": False,
-    })
-    guardar_datos(datos)
-    return {"status": "ok"}
-
-
-@app.post("/api/import-docker")
-async def import_docker():
-    datos = cargar_datos()
-    existentes = {s["nombre"] for s in datos["servicios"]}
-
-    propia_imagen = await docker_socket.obtener_propia_imagen()
-    contenedores = await docker_socket.listar_contenedores()
-
-    nuevos = 0
-    for c in contenedores:
-        if c["nombre"] in existentes:
-            continue
-        if propia_imagen and c["identificador"] == propia_imagen:
-            # Es el propio Pulse: se omite automáticamente
-            continue
-
-        try:
-            nombre = validar_nombre_servicio(c["nombre"])
-            identificador = validar_identificador_docker(c["identificador"])
-            version = c["tag"].strip()
-            if not VERSION_RE.fullmatch(version):
-                raise ValueError("La versión instalada tiene un formato inválido")
-        except (KeyError, ValueError) as error:
-            logger.warning("Se omite el contenedor no compatible %r: %s", c.get("nombre"), error)
-            continue
-
-        modo, patron = ve.detectar_modo(version, identificador)
+        modo, patron = ve.detectar_modo(data.version_instalada, data.identificador)
+        if data.modo:
+            modo = data.modo
 
         datos["servicios"].append({
-            "nombre": nombre,
-            "tipo": "docker",
-            "identificador": identificador,
-            "version_instalada": version,
+            "nombre": data.nombre,
+            "tipo": data.tipo,
+            "identificador": data.identificador,
+            "version_instalada": data.version_instalada,
             "version_remota": "...",
             "modo": modo,
             "patron_sufijo": patron,
-            "digest_instalado": c.get("digest"),
+            "github_repo": data.github_repo or None,
+            "digest_instalado": None,
             "digest_remoto": None,
             "estado_led": "red",
             "notificado": 0,
             "pausado": False,
         })
-        nuevos += 1
+        guardar_datos(datos)
+    return {"status": "ok"}
 
-    guardar_datos(datos)
+@app.post("/api/import-docker")
+async def import_docker():
+    propia_imagen = await docker_socket.obtener_propia_imagen()
+    contenedores = await docker_socket.listar_contenedores()
+
+    nuevos = 0
+    async with state_lock:
+        # Recargar después de consultar Docker: no utilizar una copia obsoleta.
+        datos = cargar_datos()
+        existentes = {s["nombre"].casefold() for s in datos["servicios"]}
+
+        for c in contenedores:
+            if c["nombre"].casefold() in existentes:
+                continue
+            if propia_imagen and c["identificador"] == propia_imagen:
+                continue
+
+            try:
+                nombre = validar_nombre_servicio(c["nombre"])
+                identificador = validar_identificador_docker(c["identificador"])
+                version = c["tag"].strip()
+                if not VERSION_RE.fullmatch(version):
+                    raise ValueError("La versión instalada tiene un formato inválido")
+            except (KeyError, ValueError) as error:
+                logger.warning("Se omite el contenedor no compatible %r: %s", c.get("nombre"), error)
+                continue
+
+            modo, patron = ve.detectar_modo(version, identificador)
+            datos["servicios"].append({
+                "nombre": nombre,
+                "tipo": "docker",
+                "identificador": identificador,
+                "version_instalada": version,
+                "version_remota": "...",
+                "modo": modo,
+                "patron_sufijo": patron,
+                "digest_instalado": c.get("digest"),
+                "digest_remoto": None,
+                "estado_led": "red",
+                "notificado": 0,
+                "pausado": False,
+            })
+            existentes.add(nombre.casefold())
+            nuevos += 1
+
+        guardar_datos(datos)
     return {"status": "ok", "nuevos": nuevos}
-
 
 @app.post("/api/check-one")
 async def check_one(data: NombreRequest):
-    datos = cargar_datos()
-    gh_token = token_github(datos)
-    mapa_contenedores = await _mapa_contenedores_actuales()
-    for s in datos.get("servicios", []):
-        if s["nombre"] == data.nombre:
-            hubo_cambio = await verificar_servicio(s, gh_token, mapa_contenedores)
-            guardar_datos(datos)
-            if hubo_cambio:
-                await notificar_telegram(f"🔔 {s['nombre']}: nueva versión disponible ({s.get('version_remota')})")
-            return {"status": "ok"}
-    return {"status": "no encontrado"}
+    aviso = None
+    encontrado = False
 
+    async with state_lock:
+        datos = cargar_datos()
+        gh_token = token_github(datos)
+        mapa_contenedores = await _mapa_contenedores_actuales()
+
+        for s in datos.get("servicios", []):
+            if s["nombre"] == data.nombre:
+                encontrado = True
+                hubo_cambio = await verificar_servicio(s, gh_token, mapa_contenedores)
+                guardar_datos(datos)
+                if hubo_cambio:
+                    aviso = f"🔔 {s['nombre']}: nueva versión disponible ({s.get('version_remota')})"
+                break
+
+    if not encontrado:
+        return {"status": "no encontrado"}
+    if aviso:
+        await notificar_telegram(aviso)
+    return {"status": "ok"}
 
 @app.post("/api/update-provider")
 async def update_provider(data: ProviderUpdate):
-    datos = cargar_datos()
-    for s in datos["servicios"]:
-        if s["nombre"] == data.nombre:
-            s["tipo"] = data.tipo
-            s["version_remota"] = "..."
-            s["estado_led"] = "red"
-            s["notificado"] = 0
-    guardar_datos(datos)
+    async with state_lock:
+        datos = cargar_datos()
+        for s in datos["servicios"]:
+            if s["nombre"] == data.nombre:
+                s["tipo"] = data.tipo
+                s["version_remota"] = "..."
+                s["estado_led"] = "red"
+                s["notificado"] = 0
+        guardar_datos(datos)
     return {"status": "ok"}
-
 
 @app.post("/api/update-installed")
 async def update_installed(data: InstalledUpdate):
@@ -591,61 +645,58 @@ async def update_installed(data: InstalledUpdate):
     a mano que no coinciden con ningún contenedor real en marcha -- Pulse no
     tiene forma de saber por sí solo que los has actualizado.
     """
-    datos = cargar_datos()
-    gh_token = token_github(datos)
-    for s in datos["servicios"]:
-        if s["nombre"] == data.nombre:
-            s["version_instalada"] = data.version_instalada
-            modo, patron = ve.detectar_modo(data.version_instalada, s["identificador"])
-            s["modo"] = modo
-            s["patron_sufijo"] = patron
-            s["digest_instalado"] = None
-            # Verificamos al instante, en vez de dejarlo en rojo "pendiente"
-            # hasta la próxima comprobación
-            await verificar_servicio(s, gh_token)
-    guardar_datos(datos)
+    async with state_lock:
+        datos = cargar_datos()
+        gh_token = token_github(datos)
+        for s in datos["servicios"]:
+            if s["nombre"] == data.nombre:
+                s["version_instalada"] = data.version_instalada
+                modo, patron = ve.detectar_modo(data.version_instalada, s["identificador"])
+                s["modo"] = modo
+                s["patron_sufijo"] = patron
+                s["digest_instalado"] = None
+                await verificar_servicio(s, gh_token)
+        guardar_datos(datos)
     return {"status": "ok"}
-
 
 @app.post("/api/update-config")
 async def update_config(data: ConfigUpdate):
-    datos = cargar_datos()
-    datos["configuracion_global"]["intervalo_minutos"] = data.intervalo
-    datos["configuracion_global"]["hora_inicio"] = data.hora_inicio
-    datos["configuracion_global"]["hora_fin"] = data.hora_fin
-    # Un campo vacío conserva el token actual. Sólo se borra con la acción
-    # explícita de la interfaz para evitar eliminar secretos por accidente.
-    if data.clear_github_token:
-        datos["configuracion_global"]["github_token"] = None
-    elif data.github_token:
-        datos["configuracion_global"]["github_token"] = data.github_token
-    guardar_datos(datos)
+    async with state_lock:
+        datos = cargar_datos()
+        datos["configuracion_global"]["intervalo_minutos"] = data.intervalo
+        datos["configuracion_global"]["hora_inicio"] = data.hora_inicio
+        datos["configuracion_global"]["hora_fin"] = data.hora_fin
+        # Un campo vacío conserva el token actual. Sólo se borra explícitamente.
+        if data.clear_github_token:
+            datos["configuracion_global"]["github_token"] = None
+        elif data.github_token:
+            datos["configuracion_global"]["github_token"] = data.github_token
+        guardar_datos(datos)
 
-    try:
-        scheduler.reschedule_job("check_updates", trigger="interval", minutes=data.intervalo)
-    except Exception as e:
-        logger.error(f"No se pudo reprogramar el intervalo: {e}")
+        try:
+            scheduler.reschedule_job("check_updates", trigger="interval", minutes=data.intervalo)
+        except Exception as e:
+            logger.error(f"No se pudo reprogramar el intervalo: {e}")
 
     return {"status": "ok"}
-
 
 @app.post("/api/delete-service")
-def delete(data: NombreRequest):
-    datos = cargar_datos()
-    datos["servicios"] = [s for s in datos["servicios"] if s["nombre"] != data.nombre]
-    guardar_datos(datos)
+async def delete(data: NombreRequest):
+    async with state_lock:
+        datos = cargar_datos()
+        datos["servicios"] = [s for s in datos["servicios"] if s["nombre"] != data.nombre]
+        guardar_datos(datos)
     return {"status": "ok"}
-
 
 @app.post("/api/toggle-pause")
-def toggle_pause(data: NombreRequest):
-    datos = cargar_datos()
-    for s in datos["servicios"]:
-        if s["nombre"] == data.nombre:
-            s["pausado"] = not s.get("pausado", False)
-    guardar_datos(datos)
+async def toggle_pause(data: NombreRequest):
+    async with state_lock:
+        datos = cargar_datos()
+        for s in datos["servicios"]:
+            if s["nombre"] == data.nombre:
+                s["pausado"] = not s.get("pausado", False)
+        guardar_datos(datos)
     return {"status": "ok"}
-
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
