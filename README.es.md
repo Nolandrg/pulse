@@ -106,6 +106,7 @@ El resto de ajustes (intervalo, horario de comprobación, servicios vigilados) s
 - Haz clic en el **nombre** de cualquier servicio para ir a su página de origen (repo de GitHub, o tags de Docker Hub/GHCR).
 - Haz clic en el **LED** de un servicio para forzar una comprobación inmediata de ese servicio.
 - Haz clic en el número de la columna **V. ACTUAL** para corregir manualmente la versión instalada.
+- Pulsa **Editar** en los controles de un servicio para cambiar su proveedor, identificador usado en la consulta, versión instalada o URL de referencia. Los servicios existentes conservan su pausa, notificaciones, modo de comparación y demás estado; si la URL se deja vacía, se vuelve al enlace automático.
 
 ### ⚠️ Diferencia importante: contenedores Docker vs. programas del sistema
 

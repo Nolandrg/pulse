@@ -5,6 +5,13 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato sigue las convenciones de [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Añadido
+
+- Edición de servicios de cualquier proveedor desde el panel, con cambio de tipo, identificador de consulta, versión instalada y URL de referencia sin perder su estado ni configuración existente.
+- Compatibilidad automática con los servicios guardados antes del campo opcional `url_fuente`.
+
 ## [1.2.2] - 2026-09-29
 
 ### Añadido

@@ -275,10 +275,7 @@
                 </span>
                 <span class="nombre-cell" data-label="Nombre"><a href="{{ s.url_fuente }}" target="_blank" rel="noopener">{{ s.nombre }}</a></span>
                 <span data-label="Fuente">
-                    <select class="source-select" data-action="update-provider" data-service-name="{{ s.nombre }}">
-                        <option value="github" {% if s.get('tipo') == 'github' %}selected{% endif %}>G</option>
-                        <option value="docker" {% if s.get('tipo') == 'docker' %}selected{% endif %}>D</option>
-                    </select>
+                    {{ 'GitHub' if s.get('tipo') == 'github' else 'Docker' }}
                 </span>
                 <span class="version-col" data-label="V. Actual" title="Clic para corregir la versión instalada" style="cursor: pointer;" data-action="edit-installed" data-service-name="{{ s.nombre }}" data-service-version="{{ s.version_instalada }}">
                     {{ s.version_instalada }}
@@ -287,10 +284,29 @@
                 <span class="version-col" data-label="V. Nueva" title="{{ s.version_remota }}">{{ s.version_remota }}</span>
                 <span class="text-center" data-label="Controles">
                     <button class="keycap keycap-pause" data-action="toggle-pause" data-service-name="{{ s.nombre }}">⏸</button>
+                    <button class="keycap" title="Editar servicio" data-action="edit-service" data-service-name="{{ s.nombre }}" data-service-type="{{ s.get('tipo', 'docker') }}" data-service-identifier="{{ s.identificador }}" data-service-version="{{ s.version_instalada }}" data-service-url="{{ s.url_fuente }}">✏️</button>
                     <button class="keycap keycap-trash" data-action="delete-service" data-service-name="{{ s.nombre }}">🗑</button>
                 </span>
             </div>
             {% endfor %}
+        </div>
+    </div>
+
+    <div id="modalEdit" class="modal">
+        <div class="modal-content">
+            <h3 style="margin-top: 0;">Editar Servicio</h3>
+            <input type="hidden" id="editServiceName">
+            <label>Proveedor:</label>
+            <select id="editServiceType"><option value="docker">Docker Hub / GHCR / OCI</option><option value="github">GitHub Releases</option></select>
+            <label>Identificador o referencia de consulta:</label>
+            <input type="text" id="editServiceIdentifier">
+            <label>Versión instalada:</label>
+            <input type="text" id="editServiceVersion">
+            <label>URL de referencia/enlace:</label>
+            <input type="url" id="editServiceUrl" placeholder="Vacío para usar el enlace automático">
+            <div class="modal-hint">La edición conserva la pausa, notificaciones, modo de comparación y demás estado del servicio.</div>
+            <button class="btn-save" data-action="save-edit-service">Guardar cambios</button>
+            <button class="btn-save" style="background: #333;" data-action="close-modal" data-modal-id="modalEdit">Cancelar</button>
         </div>
     </div>
 
@@ -344,7 +360,6 @@
 
         async function api(endpoint, body) { const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); if (res.ok) location.reload(); }
 
-        async function updateProvider(nombre, nuevoTipo) { await api('/api/update-provider', { nombre: nombre, tipo: nuevoTipo }); }
         async function importDocker() { await fetch('/api/import-docker', { method: 'POST' }); location.reload(); }
         async function checkOne(nombre) { await api('/api/check-one', { nombre: nombre }); }
 
@@ -361,6 +376,23 @@
             identificador: document.getElementById("serviceIdentifier").value,
             version_instalada: document.getElementById("serviceVersion").value,
             github_repo: document.getElementById("serviceGithubRepo").value || null
+        });
+
+        function openEditService(button) {
+            document.getElementById('editServiceName').value = button.dataset.serviceName;
+            document.getElementById('editServiceType').value = button.dataset.serviceType;
+            document.getElementById('editServiceIdentifier').value = button.dataset.serviceIdentifier;
+            document.getElementById('editServiceVersion').value = button.dataset.serviceVersion;
+            document.getElementById('editServiceUrl').value = button.dataset.serviceUrl;
+            openModal('modalEdit');
+        }
+
+        const saveEditService = () => api('/api/edit-service', {
+            nombre: document.getElementById('editServiceName').value,
+            tipo: document.getElementById('editServiceType').value,
+            identificador: document.getElementById('editServiceIdentifier').value,
+            version_instalada: document.getElementById('editServiceVersion').value,
+            url_fuente: document.getElementById('editServiceUrl').value.trim() || null
         });
 
         const saveConfig = () => {
@@ -380,18 +412,17 @@
         function openModal(id) { document.getElementById(id).style.display = "flex"; }
         function closeModal(id) { document.getElementById(id).style.display = "none"; }
 
-        document.addEventListener("change", (event) => {
-            const { action, serviceName } = event.target.dataset;
-            if (action === "update-provider") updateProvider(serviceName, event.target.value);
-        });
-
         document.addEventListener("click", (event) => {
-            const { action, serviceName, serviceVersion, modalId } = event.target.dataset;
+            const button = event.target.closest('[data-action]');
+            if (!button) return;
+            const { action, serviceName, serviceVersion, modalId } = button.dataset;
             if (action === "check-one") checkOne(serviceName);
             if (action === "edit-installed") editInstalled(serviceName, serviceVersion);
+            if (action === "edit-service") openEditService(button);
             if (action === "toggle-pause") togglePause(serviceName);
             if (action === "delete-service") deleteService(serviceName);
             if (action === "save-service") saveService();
+            if (action === "save-edit-service") saveEditService();
             if (action === "save-config") saveConfig();
             if (action === "close-modal") closeModal(modalId);
         });

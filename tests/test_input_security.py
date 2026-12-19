@@ -1,4 +1,5 @@
 import base64
+import asyncio
 import importlib
 import json
 import os
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 from fastapi.staticfiles import StaticFiles as RealStaticFiles
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from services import oci_client
 
@@ -165,6 +167,85 @@ class InputSecurityTests(unittest.TestCase):
                 json={"nombre": "Jellyfin", "tipo": "inexistente"},
             )
             self.assertEqual(proveedor_invalido.status_code, 422)
+
+    def test_edita_cualquier_proveedor_y_conserva_el_estado_existente(self):
+        original = {
+            "nombre": "Jellyfin",
+            "tipo": "docker",
+            "identificador": "jellyfin/jellyfin",
+            "version_instalada": "10.10.0",
+            "version_remota": "10.10.1",
+            "modo": "semver_suffix",
+            "patron_sufijo": "-ls(\\d+)$",
+            "notificado": 1,
+            "pausado": True,
+            "estado_led": "yellow",
+            "digest_instalado": "sha256:abc",
+            "digest_remoto": "sha256:def",
+            "campo_futuro": {"conservar": True},
+        }
+        datos = json.loads(self.json_path.read_text())
+        datos["servicios"] = [original.copy()]
+        self.json_path.write_text(json.dumps(datos))
+
+        peticion = self.main.ServiceUpdate.model_validate({
+            "nombre": "Jellyfin",
+            "tipo": "github",
+            "identificador": "jellyfin/jellyfin",
+            "version_instalada": "10.10.2",
+            "url_fuente": "https://example.org/releases/jellyfin",
+        })
+        self.assertEqual(asyncio.run(self.main.edit_service(peticion)), {"status": "ok"})
+        actualizado = json.loads(self.json_path.read_text())["servicios"][0]
+        for campo in ("version_remota", "modo", "patron_sufijo", "notificado", "pausado",
+                      "estado_led", "digest_instalado", "digest_remoto", "campo_futuro"):
+            self.assertEqual(actualizado[campo], original[campo], campo)
+        self.assertEqual(actualizado["tipo"], "github")
+        self.assertEqual(actualizado["identificador"], "jellyfin/jellyfin")
+        self.assertEqual(actualizado["version_instalada"], "10.10.2")
+        self.assertEqual(actualizado["url_fuente"], "https://example.org/releases/jellyfin")
+
+        peticion_docker = self.main.ServiceUpdate.model_validate({
+            "nombre": "Jellyfin",
+            "tipo": "docker",
+            "identificador": "library/nginx",
+            "version_instalada": "1.27",
+            "url_fuente": None,
+        })
+        asyncio.run(self.main.edit_service(peticion_docker))
+        docker_actualizado = json.loads(self.json_path.read_text())["servicios"][0]
+        self.assertEqual(docker_actualizado["tipo"], "docker")
+        self.assertIsNone(docker_actualizado["url_fuente"])
+        self.assertIsNone(docker_actualizado["github_repo"])
+        self.assertEqual(docker_actualizado["modo"], original["modo"])
+
+    def test_edicion_rechaza_identificadores_y_urls_invalidos_sin_guardar(self):
+        datos = json.loads(self.json_path.read_text())
+        datos["servicios"] = [{"nombre": "Jellyfin", "tipo": "docker", "identificador": "jellyfin/jellyfin",
+                               "version_instalada": "10.10.0", "pausado": False}]
+        self.json_path.write_text(json.dumps(datos))
+        original = self.json_path.read_text()
+        casos = [
+            {"tipo": "github", "identificador": "sin-separador", "url_fuente": "https://example.org"},
+            {"tipo": "docker", "identificador": "localhost/private", "url_fuente": "https://example.org"},
+            {"tipo": "docker", "identificador": "jellyfin/jellyfin", "url_fuente": "javascript:alert(1)"},
+            {"tipo": "docker", "identificador": "jellyfin/jellyfin", "url_fuente": "https://user:pass@example.org"},
+        ]
+        for cambios in casos:
+            payload = {"nombre": "Jellyfin", "version_instalada": "10.10.0", **cambios}
+            with self.assertRaises(ValidationError):
+                self.main.ServiceUpdate.model_validate(payload)
+        self.assertEqual(self.json_path.read_text(), original)
+
+    def test_enlace_explicito_prevalece_y_el_formato_antiguo_sigue_funcionando(self):
+        self.assertEqual(
+            self.main.construir_url_fuente({"tipo": "docker", "identificador": "nginx", "url_fuente": "https://example.org/docs"}),
+            "https://example.org/docs",
+        )
+        self.assertEqual(
+            self.main.construir_url_fuente({"tipo": "github", "identificador": "owner/repo"}),
+            "https://github.com/owner/repo",
+        )
 
 
 class OciSsrfTests(unittest.IsolatedAsyncioTestCase):

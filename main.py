@@ -1,16 +1,17 @@
 import asyncio
-import json
-import os
-import logging
 import base64
 import binascii
+import json
+import logging
+import os
+import re
 import secrets
 import stat
 import tempfile
-import re
 from datetime import datetime
 from contextlib import asynccontextmanager
 from enum import Enum
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
@@ -152,6 +153,43 @@ class InstalledUpdate(NombreRequest):
         if not VERSION_RE.fullmatch(valor):
             raise ValueError("La versión instalada tiene un formato inválido")
         return valor
+
+
+class ServiceUpdate(NombreRequest):
+    tipo: Provider
+    identificador: str = Field(min_length=1, max_length=255)
+    version_instalada: str = Field(min_length=1, max_length=128)
+    url_fuente: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("version_instalada")
+    @classmethod
+    def validar_version(cls, valor: str) -> str:
+        if not VERSION_RE.fullmatch(valor):
+            raise ValueError("La versión instalada tiene un formato inválido")
+        return valor
+
+    @field_validator("url_fuente")
+    @classmethod
+    def validar_url_fuente(cls, valor: str | None) -> str | None:
+        if not valor:
+            return None
+        partes = urlsplit(valor)
+        if (
+            partes.scheme not in ("http", "https")
+            or not partes.hostname
+            or partes.username
+            or partes.password
+        ):
+            raise ValueError("La URL de referencia debe ser HTTP o HTTPS y no incluir credenciales")
+        return valor
+
+    @model_validator(mode="after")
+    def validar_identificador_por_proveedor(self):
+        if self.tipo == Provider.docker:
+            validar_identificador_docker(self.identificador)
+        else:
+            validar_repositorio_github(self.identificador)
+        return self
 
 
 class ConfigUpdate(ModeloEntrada):
@@ -474,6 +512,10 @@ async def requerir_autenticacion(request: Request, call_next):
 # ---------- Enlace a la página de origen (para el nombre del servicio) ----------
 
 def construir_url_fuente(s: dict) -> str:
+    url_fuente = s.get("url_fuente")
+    if url_fuente:
+        return url_fuente
+
     tipo = s.get("tipo", "docker")
     identificador = s["identificador"]
 
@@ -636,6 +678,26 @@ async def update_provider(data: ProviderUpdate):
                 s["notificado"] = 0
         guardar_datos(datos)
     return {"status": "ok"}
+
+
+@app.post("/api/edit-service")
+async def edit_service(data: ServiceUpdate):
+    async with state_lock:
+        datos = cargar_datos()
+        for s in datos["servicios"]:
+            if s["nombre"] == data.nombre:
+                # Mantener intactos el modo, pausa, estado, notificación,
+                # digests y cualquier otra configuración del servicio.
+                s["tipo"] = data.tipo
+                s["identificador"] = data.identificador
+                s["version_instalada"] = data.version_instalada
+                s["url_fuente"] = data.url_fuente
+                # El campo heredado también puede fijar el enlace; se limpia
+                # para que una URL vacía restaure el enlace automático.
+                s["github_repo"] = None
+                guardar_datos(datos)
+                return {"status": "ok"}
+    raise HTTPException(status_code=404, detail="Servicio no encontrado")
 
 @app.post("/api/update-installed")
 async def update_installed(data: InstalledUpdate):
