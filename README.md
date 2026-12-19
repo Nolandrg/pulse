@@ -106,6 +106,7 @@ Everything else (interval, check time window, watched services) is managed from 
 - Click a service's **name** to go to its source page (GitHub repo, or Docker Hub/GHCR tags).
 - Click a service's **LED** to force an immediate check for that service.
 - Click the number in the **V. ACTUAL** column to manually correct the installed version.
+- Use **Edit** in a service's controls to change its provider, lookup identifier, installed version, or reference URL. Existing pause, notification, comparison mode, and other service state are preserved. Clear the URL to restore the automatically generated link.
 
 ### ⚠️ Important difference: Docker containers vs. system-installed programs
 
