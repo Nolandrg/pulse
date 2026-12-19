@@ -30,7 +30,7 @@ async def obtener_tags_paginado(identificador: str, limite: int = 50, max_pagina
     Repos muy activos (ej. jellyfin/jellyfin, con builds nightly/rc multi-arquitectura
     en cada push) pueden empujar el tag estable real fuera de la primera página de 50
     solo por volumen de publicaciones recientes. El llamante decide cuándo ha visto
-    ya suficiente y deja de iterar.
+    ya suficiente.
     """
     repo = _normalizar_repo(identificador)
     url = f"https://hub.docker.com/v2/repositories/{repo}/tags/?page_size={limite}&ordering=last_updated"
@@ -81,10 +81,10 @@ async def resolver_version_mas_reciente(identificador: str, modo: str, patron_su
     directamente en main.py, para no arriesgarnos a devolver una build de
     desarrollo/staging al no haber un orden fiable entre tags flotantes.
 
-    Va acumulando páginas de tags (más recientes primero) y prueba a resolver
-    tras cada una -- así los repos normales resuelven con una sola petición,
-    y solo los repos muy activos (donde el tag estable puede quedar fuera de
-    los primeros 50 por volumen de publicaciones) llegan a pedir páginas extra.
+    Revisa todas las páginas disponibles hasta el límite configurado y después
+    elige la versión más alta. El orden de publicación no garantiza que el tag
+    estable más alto aparezca en la primera página (por ejemplo, junto a tags
+    móviles o builds fechadas).
     """
     if modo not in ("semver", "semver_suffix", "date"):
         return None
@@ -93,12 +93,6 @@ async def resolver_version_mas_reciente(identificador: str, modo: str, patron_su
     async for pagina in obtener_tags_paginado(identificador):
         nombres_acumulados.extend(t["name"] for t in pagina)
 
-        if modo in ("semver", "semver_suffix"):
-            candidato = ve.elegir_mejor_semver(nombres_acumulados, patron_sufijo)
-        else:
-            candidato = ve.elegir_mejor_fecha(nombres_acumulados)
-
-        if candidato is not None:
-            return candidato
-
-    return None
+    if modo in ("semver", "semver_suffix"):
+        return ve.elegir_mejor_semver(nombres_acumulados, patron_sufijo)
+    return ve.elegir_mejor_fecha(nombres_acumulados)
