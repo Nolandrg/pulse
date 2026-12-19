@@ -38,6 +38,7 @@ GITHUB_TOKEN_ENV = os.environ.get("GITHUB_TOKEN")
 DEFAULT_INTERVAL = int(os.environ.get("DEFAULT_INTERVAL", "30"))
 PULSE_AUTH_USER = os.environ.get("PULSE_AUTH_USER") or "pulse"
 PULSE_AUTH_PASSWORD = os.environ.get("PULSE_AUTH_PASSWORD")
+PULSE_VERSION = os.environ.get("PULSE_VERSION", "dev")
 
 scheduler = AsyncIOScheduler()
 state_lock = asyncio.Lock()
@@ -560,6 +561,7 @@ def leer_panel(request: Request):
             "servicios": servicios,
             "conf": conf_panel,
             "github_token_configured": bool(token_github(datos)),
+            "app_version": PULSE_VERSION,
         },
     )
 
