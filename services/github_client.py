@@ -61,15 +61,14 @@ async def resolver_version_mas_reciente(
     repo: str, modo: str, patron_sufijo: str | None, token: str | None = None
 ) -> str | None:
     if modo == "semver":
-        # Para SemVer estándar, GitHub ya proporciona la última release estable
-        # sin necesidad de recorrer todos los tags del repositorio.
-        release = await obtener_ultima_release(repo, token=token)
-        if release:
-            return release
-
-        # Fallback: si no existe una release válida, usamos los tags.
+        # La release marcada como "Latest" puede ser anterior a un tag SemVer
+        # posterior. Elegimos el mayor tag estable y usamos la release solo como
+        # fallback cuando el repositorio no tiene tags SemVer válidos.
         tags = await obtener_tags(repo, token=token)
-        return ve.elegir_mejor_semver(tags, patron_sufijo)
+        mejor = ve.elegir_mejor_semver(tags, patron_sufijo)
+        if mejor:
+            return mejor
+        return await obtener_ultima_release(repo, token=token)
 
     if modo == "semver_suffix":
         # Los sufijos de build (ej. -lsXXX) requieren consultar los tags.
