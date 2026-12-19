@@ -1,4 +1,5 @@
 name: Publicar imagen Docker
+run-name: Publicar imagen Pulse ${{ github.event.inputs.tag || github.event.release.tag_name }}
 
 on:
   release:
@@ -6,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag a publicar (ej. v1.0.0)'
+        description: 'Tag a publicar (ej. v1.3.0)'
         required: true
-        default: 'v1.0.0'
 
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            PULSE_VERSION=${{ github.event.inputs.tag || github.event.release.tag_name }}
           tags: |
             ghcr.io/nolandrg/pulse:latest
             ghcr.io/nolandrg/pulse:${{ github.event.inputs.tag || github.event.release.tag_name }}
