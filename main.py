@@ -161,7 +161,7 @@ class ServiceUpdate(NombreRequest):
     identificador: str = Field(min_length=1, max_length=255)
     version_instalada: str = Field(min_length=1, max_length=128)
     url_fuente: str | None = Field(default=None, max_length=2048)
-    recalcular_modo: bool = False
+    recalcular_modo: bool = True
 
     @field_validator("version_instalada")
     @classmethod
