@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 
+ARG PULSE_VERSION=dev
+ENV PULSE_VERSION=${PULSE_VERSION}
+
 WORKDIR /app
 
 COPY requirements.txt .

@@ -78,7 +78,8 @@ You have two options: use the prebuilt image (faster, no need to clone the repo)
 3. Build and start:
 
    ```bash
-   docker compose up -d --build
+   docker compose build --build-arg PULSE_VERSION="$(git describe --tags --always)" pulse
+   docker compose up -d pulse
    ```
 
 4. Open the dashboard at `http://<your-server>:8060`.

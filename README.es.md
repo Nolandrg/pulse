@@ -78,7 +78,8 @@ Tienes dos opciones: usar la imagen ya construida (más rápido, sin clonar el r
 3. Constrúyelo y levántalo:
 
    ```bash
-   docker compose up -d --build
+   docker compose build --build-arg PULSE_VERSION="$(git describe --tags --always)" pulse
+   docker compose up -d pulse
    ```
 
 4. Abre el panel en `http://<tu-servidor>:8060`.
