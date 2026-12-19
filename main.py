@@ -161,6 +161,7 @@ class ServiceUpdate(NombreRequest):
     identificador: str = Field(min_length=1, max_length=255)
     version_instalada: str = Field(min_length=1, max_length=128)
     url_fuente: str | None = Field(default=None, max_length=2048)
+    recalcular_modo: bool = False
 
     @field_validator("version_instalada")
     @classmethod
@@ -697,6 +698,19 @@ async def edit_service(data: ServiceUpdate):
                 # El campo heredado también puede fijar el enlace; se limpia
                 # para que una URL vacía restaure el enlace automático.
                 s["github_repo"] = None
+                if data.recalcular_modo:
+                    s["modo"], s["patron_sufijo"] = ve.detectar_modo(
+                        s["version_instalada"], s["identificador"]
+                    )
+                    servicio_consulta = s.copy()
+                    notificado = s.get("notificado", 0)
+                    servicio_consulta["pausado"] = False
+                    servicio_consulta["version_remota"] = "..."
+                    await verificar_servicio(servicio_consulta, token_github(datos))
+                    for campo in ("version_remota", "estado_led", "digest_remoto"):
+                        if campo in servicio_consulta:
+                            s[campo] = servicio_consulta[campo]
+                    s["notificado"] = notificado
                 guardar_datos(datos)
                 return {"status": "ok"}
     raise HTTPException(status_code=404, detail="Servicio no encontrado")
